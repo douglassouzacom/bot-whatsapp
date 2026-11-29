@@ -2072,6 +2072,13 @@ async function iniciarBot() {
         }
         if (connection === 'close') {
             clearTimeout(_connTimer);
+            // Encerramento gracioso (SIGTERM): não loga erro nem agenda reconexão
+            if (_sigtermCalled) {
+                console.log('📴 Conexão encerrada graciosamente (shutdown)');
+                botRodando = false;
+                sockAtual = null;
+                return;
+            }
             stats.status = 'desconectado';
             stats.ultimaDesconexao = new Date().toISOString();
             botRodando = false;
