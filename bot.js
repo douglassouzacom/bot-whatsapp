@@ -2007,7 +2007,11 @@ function apagarSessaoEReiniciar() {
     ultimoQR = null;
     botRodando = false;
     stats.grupos = { origemNome: null, destinoNome: null, avisoNome: null };
-    setTimeout(iniciarBot, 2000);
+    // Aguarda 3min antes de gerar novo QR — evita rate limiting do WhatsApp (cód 405)
+    // causado por reconexões muito rápidas em sequência.
+    const msEspera = 3 * 60 * 1000;
+    console.log(`⏳ Cooldown de ${msEspera / 60000}min antes de reiniciar (anti rate-limit 405)...`);
+    setTimeout(iniciarBot, msEspera);
 }
 
 async function iniciarBot() {
