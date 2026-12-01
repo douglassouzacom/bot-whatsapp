@@ -2408,6 +2408,7 @@ process.on('unhandledRejection', reason => {
     const msg = reason instanceof Error ? (reason.stack || reason.message) : String(reason);
     registrarErro('Processo', `unhandledRejection [${tipo}]: ${msg}`);
     if (stats.status !== 'conectado') botRodando = false;
+    try { fs.writeFileSync(MSGS_PROCESSADAS_FILE, JSON.stringify({ ts: Date.now(), ids: [...msgIdsProcessados] })); } catch {}
 });
 
 iniciarBot().catch(err => {
