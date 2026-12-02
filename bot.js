@@ -1828,6 +1828,39 @@ http.createServer(async (req, res) => {
         return;
     }
 
+    // Rota admin: /enviar-grupo8?msg=texto — envia mensagem avulsa no GRUPO 8
+    if (req.url && req.url.startsWith('/enviar-grupo8')) {
+        (async () => {
+            try {
+                if (!sockAtual || !sockAtual.user) {
+                    res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ ok: false, erro: 'Bot sem conexão com o WhatsApp' }));
+                    return;
+                }
+                const grupoId = _cachedGrupos.destinoId;
+                if (!grupoId) {
+                    res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ ok: false, erro: 'Grupo destino ainda não encontrado — aguarde alguns segundos' }));
+                    return;
+                }
+                const params = new URL(req.url, 'http://x');
+                const msg = params.searchParams.get('msg');
+                if (!msg) {
+                    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ ok: false, erro: 'Passe ?msg=texto na URL' }));
+                    return;
+                }
+                await sockAtual.sendMessage(grupoId, { text: decodeURIComponent(msg) });
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: true }));
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, erro: err.message }));
+            }
+        })();
+        return;
+    }
+
     // Painel principal
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache, no-store' });
     if (ultimoQR) {
@@ -1991,6 +2024,9 @@ const MAX_FALHAS_ANTES_RESET = 15;
 // (ex: buscarGrupos) comparam com ela e param, em vez de virar zumbis eternos.
 let geracaoBot = 0;
 
+// Rastreia quando a sessao morreu e precisou de QR, para alertar apos reconectar.
+let horarioQRNecessario = null;
+
 // Sessao dada como morta: apaga os arquivos e reinicia limpo -> gera novo QR.
 function apagarSessaoEReiniciar() {
     try {
@@ -2004,6 +2040,7 @@ function apagarSessaoEReiniciar() {
     } catch (err) {
         registrarErro('AutoReset', err.message);
     }
+    horarioQRNecessario = horarioQRNecessario || new Date(); // marca inicio da indisponibilidade
     ultimoQR = null;
     botRodando = false;
     stats.grupos = { origemNome: null, destinoNome: null, avisoNome: null };
@@ -2072,6 +2109,31 @@ async function iniciarBot() {
             falhasConsecutivas = 0;            // reconectou: zera o contador de falhas
             _destinoAlertaCache = null;        // força re-resolução do JID com o novo socket
             console.log('\n✅ Bot conectado!\n');
+            // Alerta se voltou após uma parada com QR exigido (perdemos anúncios).
+            if (horarioQRNecessario) {
+                const ms = Date.now() - horarioQRNecessario;
+                if (ms > 30 * 60 * 1000) {
+                    const h  = Math.floor(ms / 3_600_000);
+                    const m  = Math.floor((ms % 3_600_000) / 60_000);
+                    const desde = horarioQRNecessario.toLocaleString('pt-BR', {
+                        timeZone: 'America/Sao_Paulo',
+                        day: '2-digit', month: '2-digit',
+                        hour: '2-digit', minute: '2-digit',
+                    });
+                    const duracao = h > 0 ? `${h}h${m > 0 ? m + 'min' : ''}` : `${m}min`;
+                    setTimeout(async () => {
+                        try {
+                            await enviarAlerta(
+                                `🚨 *Bot voltou após ficar offline*\n\n` +
+                                `Ficou desconectado por *${duracao}* (desde ${desde}).\n\n` +
+                                `A sessão do WhatsApp morreu e precisou de QR Code para voltar.\n\n` +
+                                `⚠️ Verificar se o Ronei postou algum carro nesse período e reencaminhar manualmente.`
+                            );
+                        } catch (e) { registrarErro('AlertaQR', e.message); }
+                    }, 5000);
+                }
+                horarioQRNecessario = null;
+            }
             setTimeout(buscarGrupos, 3000);
         }
         if (connection === 'close') {
