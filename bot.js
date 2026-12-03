@@ -2325,8 +2325,8 @@ async function iniciarBot() {
                 stats.ultimaMensagem = new Date().toLocaleTimeString('pt-BR') + ' — ' + texto.slice(0, 50);
 
                 const textoLower  = texto.toLowerCase();
-                const isVendido   = textoLower.includes('vendido')   && !/(não|nao)\s+(?:\S+\s+){0,3}vendido/.test(textoLower);
-                const isReservado = textoLower.includes('reservado') && !/(não|nao)\s+(?:\S+\s+){0,3}reservado/.test(textoLower);
+                const isVendido   = /\bvendido\b/.test(textoLower)   && !/(não|nao)\s+(?:\S+\s+){0,3}\bvendido\b/.test(textoLower);
+                const isReservado = /\breservado\b/.test(textoLower) && !/(não|nao)\s+(?:\S+\s+){0,3}\breservado\b/.test(textoLower);
 
                 // ── VENDIDO / RESERVADO ──────────────────────────────────────
                 if (isVendido || isReservado) {
