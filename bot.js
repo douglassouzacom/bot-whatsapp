@@ -29,6 +29,7 @@ const stats = {
     diaAnunciosAbaixouPreco: 0,
     erros: [],
     ultimaMensagem: null,
+    ultimaMensagemEm: null,
     ultimoInstagram: null,
     ultimoAvisoMatinal: null,
     reconexoes: 0,
@@ -767,6 +768,35 @@ function verificarInstagramPendente() {
     if (mudou) salvarInstagramPosts();
 }
 setInterval(verificarInstagramPendente, CONFIRMACAO_TIMEOUT_MS);
+
+// Monitor de silêncio: se o bot está conectado mas não recebe nenhuma mensagem
+// do grupo do Ronei por HORAS_SEM_MSG_ALERTA horas durante o horário comercial
+// (08h–22h BRT), pode estar com problema silencioso (grupo saiu, rede travada…).
+let ultimoAlertaSilencio = 0;
+function verificarSilencio() {
+    if (stats.status !== 'conectado') return;         // só checa quando conectado
+    if (!stats.ultimaMensagemEm && !stats.iniciadoEm) return;
+    const agora = Date.now();
+    // Hora BRT (UTC-3)
+    const horaBRT = (new Date().getUTCHours() + 21) % 24;  // +21 = -3 mod 24
+    if (horaBRT < 8 || horaBRT >= 22) return;              // fora do horário comercial
+    const base = stats.ultimaMensagemEm
+        ? new Date(stats.ultimaMensagemEm).getTime()
+        : new Date(stats.iniciadoEm).getTime();
+    const horas = (agora - base) / 3_600_000;
+    if (horas < HORAS_SEM_MSG_ALERTA) return;
+    if (agora - ultimoAlertaSilencio < 4 * 60 * 60 * 1000) return; // cooldown 4h
+    ultimoAlertaSilencio = agora;
+    const h = Math.floor(horas);
+    const m = Math.round((horas - h) * 60);
+    const duracao = h > 0 ? `${h}h${m > 0 ? m + 'min' : ''}` : `${m}min`;
+    enviarAlerta(
+        `⚠️ *Bot conectado mas sem receber mensagens há ${duracao}*\n\n` +
+        `Horário comercial e nenhuma mensagem chegou do grupo do Ronei.\n` +
+        `Verificar se o bot ainda está no grupo e se o WhatsApp está funcionando.`
+    ).catch(e => registrarErro('AlertaSilencio', e.message));
+}
+setInterval(verificarSilencio, 30 * 60 * 1000); // checa a cada 30 min
 
 // ============================================================================
 //  IMPULSIONADOR DE ADS — 1x/semana manda no Zap os carros pra impulsionar.
@@ -1926,6 +1956,7 @@ const GRUPO_AVISO_NOME    = process.env.GRUPO_AVISO_NOME   || 'MINAS BRASIL REPA
 const ACRESCIMO           = _envInt(process.env.ACRESCIMO, 2000);
 const HORA_AVISO          = _envInt(process.env.HORA_AVISO, 9);   // hora BRT do aviso matinal (padrão: 9h30 BRT; configure HORA_AVISO=6 no Render para 06:30 BRT)
 const MINUTO_AVISO        = _envInt(process.env.MINUTO_AVISO, 30);
+const HORAS_SEM_MSG_ALERTA = _envInt(process.env.HORAS_SEM_MSG_ALERTA, 3); // alerta se bot conectado mas sem msg por X horas no horário comercial
 // =============================================
 console.log(`⚙️  Config: ACRESCIMO=+R$${ACRESCIMO.toLocaleString('pt-BR')} | Aviso=${HORA_AVISO}h${String(MINUTO_AVISO).padStart(2,'0')} BRT | Origem="${GRUPO_ORIGEM_NOME}" | Destino="${GRUPO_DESTINO_NOME}" | Aviso="${GRUPO_AVISO_NOME}"`);
 
@@ -2322,7 +2353,8 @@ async function iniciarBot() {
                     || msg.message?.documentMessage?.caption
                     || '';
 
-                stats.ultimaMensagem = new Date().toLocaleTimeString('pt-BR') + ' — ' + texto.slice(0, 50);
+                stats.ultimaMensagem   = new Date().toLocaleTimeString('pt-BR') + ' — ' + texto.slice(0, 50);
+                stats.ultimaMensagemEm = new Date().toISOString();
 
                 const textoLower  = texto.toLowerCase();
                 const isVendido   = /\bvendido\b/.test(textoLower)   && !/(não|nao)\s+(?:\S+\s+){0,3}\bvendido\b/.test(textoLower);
