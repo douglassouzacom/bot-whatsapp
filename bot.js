@@ -112,6 +112,7 @@ setInterval(() => {
     const limite = Date.now() - 7 * 24 * 60 * 60 * 1000;
     let removidos = 0;
     for (const [id, dado] of instagramPosts.entries()) {
+        if (!dado) { instagramPosts.delete(id); removidos++; continue; }
         if (new Date(dado.hora || 0).getTime() < limite) {
             instagramPosts.delete(id);
             removidos++;
@@ -379,6 +380,7 @@ setInterval(() => {
     const limite = Date.now() - 7 * 24 * 60 * 60 * 1000;
     let removidos = 0;
     for (const [id, dado] of postsGrupo8.entries()) {
+        if (!dado) { postsGrupo8.delete(id); removidos++; continue; }
         if (new Date(dado.hora || 0).getTime() < limite) {
             postsGrupo8.delete(id);
             removidos++;
@@ -757,6 +759,7 @@ function verificarInstagramPendente() {
     const agora = Date.now();
     let mudou = false;
     for (const [stanzaId, d] of instagramPosts) {
+        if (!d) { instagramPosts.delete(stanzaId); continue; }
         if (d.postId || d.alertado) continue;
         const idade = agora - new Date(d.hora || 0).getTime();
         if (idade <= CONFIRMACAO_TIMEOUT_MS) continue;   // ainda dentro do prazo, espera
