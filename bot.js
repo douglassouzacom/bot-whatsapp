@@ -2140,6 +2140,25 @@ async function iniciarBot() {
             falhasConsecutivas = 0;            // reconectou: zera o contador de falhas
             _destinoAlertaCache = null;        // força re-resolução do JID com o novo socket
             console.log('\n✅ Bot conectado!\n');
+            // Avisa se foi um reinício por deploy — para checar manualmente o grupo do Ronei.
+            try {
+                if (fs.existsSync(ARQUIVO_REINICIO)) {
+                    const r = JSON.parse(fs.readFileSync(ARQUIVO_REINICIO, 'utf8'));
+                    fs.unlinkSync(ARQUIVO_REINICIO);
+                    const idadeSec = (Date.now() - r.ts) / 1000;
+                    if (idadeSec < 300) { // só avisa se reiniciou há menos de 5 min
+                        setTimeout(async () => {
+                            try {
+                                await enviarAlerta(
+                                    `🔄 *Bot reiniciou (atualização/deploy)*\n\n` +
+                                    `Ficou ~1–3 min offline enquanto o deploy rodava.\n` +
+                                    `Verificar se o Ronei postou algum carro nesse período.`
+                                );
+                            } catch (e) { registrarErro('AlertaDeploy', e.message); }
+                        }, 6000);
+                    }
+                }
+            } catch {}
             // Alerta se voltou após uma parada com QR exigido (perdemos anúncios).
             if (horarioQRNecessario) {
                 const ms = Date.now() - horarioQRNecessario;
@@ -2478,6 +2497,8 @@ async function iniciarBot() {
 // Fecha o socket sem fazer logout — a sessão salva no disco é reutilizada
 // na próxima inicialização, evitando um QR desnecessário.
 let _sigtermCalled = false;
+const ARQUIVO_REINICIO = path.join(DATA_DIR, 'ultimo_reinicio.json');
+
 process.on('SIGTERM', () => {
     if (_sigtermCalled) return;
     _sigtermCalled = true;
@@ -2485,6 +2506,8 @@ process.on('SIGTERM', () => {
     stats.status = 'encerrando';
     if (sockAtual) { try { sockAtual.end(undefined); } catch {} }
     try { fs.writeFileSync(MSGS_PROCESSADAS_FILE, JSON.stringify({ ts: Date.now(), ids: [...msgIdsProcessados] })); } catch {}
+    // Marca que foi um deploy/reinicialização planejada (não queda) — lido na próxima subida
+    try { fs.writeFileSync(ARQUIVO_REINICIO, JSON.stringify({ ts: Date.now(), motivo: 'deploy' })); } catch {}
     salvarInstagramPosts();
     salvarPostsGrupo8();
     setTimeout(() => process.exit(0), 2000);
