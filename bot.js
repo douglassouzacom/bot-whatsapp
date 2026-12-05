@@ -289,14 +289,17 @@ function carregarInstagramPosts() {
             return mapa;
         }
     } catch (err) {
-        console.error('Erro ao carregar instagram_posts.json:', err.message);
+        console.error('Erro ao carregar instagram_posts.json (corrompido?):', err.message);
+        try { fs.renameSync(INSTAGRAM_POSTS_FILE, INSTAGRAM_POSTS_FILE + '.corrupt'); } catch {}
     }
     return new Map();
 }
 
 function salvarInstagramPosts() {
     try {
-        fs.writeFileSync(INSTAGRAM_POSTS_FILE, JSON.stringify(Object.fromEntries(instagramPosts), null, 2));
+        const tmp = INSTAGRAM_POSTS_FILE + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(instagramPosts), null, 2));
+        fs.renameSync(tmp, INSTAGRAM_POSTS_FILE);
     } catch (err) {
         console.error('Erro ao salvar instagram_posts.json:', err.message);
     }
@@ -321,20 +324,40 @@ function carregarPostsGrupo8() {
             return mapa;
         }
     } catch (err) {
-        console.error('Erro ao carregar posts_grupo8.json:', err.message);
+        console.error('Erro ao carregar posts_grupo8.json (corrompido?):', err.message);
+        try { fs.renameSync(POSTS_GRUPO8_FILE, POSTS_GRUPO8_FILE + '.corrupt'); } catch {}
     }
     return new Map();
 }
 
 function salvarPostsGrupo8() {
     try {
-        fs.writeFileSync(POSTS_GRUPO8_FILE, JSON.stringify(Object.fromEntries(postsGrupo8), null, 2));
+        const tmp = POSTS_GRUPO8_FILE + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(postsGrupo8), null, 2));
+        fs.renameSync(tmp, POSTS_GRUPO8_FILE);
     } catch (err) {
         console.error('Erro ao salvar posts_grupo8.json:', err.message);
     }
 }
 
 const postsGrupo8 = carregarPostsGrupo8(); // stanzaId original → { quoted, hora }
+
+// Limpeza no boot — garante que arquivos não crescem sem fim mesmo sem o timer diário rodar
+;(function limpezaBoot() {
+    const limite = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    let rm8 = 0, rmIG = 0;
+    for (const [id, d] of postsGrupo8.entries()) {
+        if (!d || new Date(d.hora || 0).getTime() < limite) { postsGrupo8.delete(id); rm8++; }
+    }
+    for (const [id, d] of instagramPosts.entries()) {
+        if (!d || new Date(d.hora || 0).getTime() < limite) { instagramPosts.delete(id); rmIG++; }
+    }
+    if (rm8 > 0 || rmIG > 0) {
+        console.log(`🧹 Limpeza boot: ${rm8} postsGrupo8 + ${rmIG} instagramPosts antigos removidos`);
+        if (rm8 > 0)  salvarPostsGrupo8();
+        if (rmIG > 0) salvarInstagramPosts();
+    }
+})();
 
 // =============================================
 //  PERSISTÊNCIA DOS IDs DE GRUPOS
@@ -564,9 +587,11 @@ async function enviarMidiaParaMake(buffer, legenda, stanzaId, tipo = 'image', te
         stats.ultimoInstagram = new Date().toLocaleString('pt-BR') + ' — ' + legenda.slice(0, 40);
         registrarSucesso('Instagram', `Postado! Status ${res.status}`);
 
-        // Guarda stanzaId + legenda agora; o postId chega via /webhook-instagram-id depois
+        // Guarda stanzaId + legenda agora; o postId chega via /webhook-instagram-id depois.
+        // Preserva postId existente caso o Make.com já tenha confirmado antes deste set.
         if (stanzaId) {
-            instagramPosts.set(stanzaId, { postId: null, caption: legenda, hora: new Date().toISOString() });
+            const _existente = instagramPosts.get(stanzaId);
+            instagramPosts.set(stanzaId, { postId: _existente?.postId || null, caption: legenda, hora: new Date().toISOString() });
             salvarInstagramPosts();
             registrarPostAds(stanzaId, legenda); // aprendizado: marca o carro como postado
             console.log(`🔖 Aguardando postId do Make.com para msg ${stanzaId}`);
@@ -727,7 +752,6 @@ async function alertarGrupoFaltando(faltando) {
 async function alertarFalhaInstagram(legenda) {
     const agora = Date.now();
     if (agora - ultimoAlertaInstagram < ALERTA_COOLDOWN_MS) return; // ja alertou ha pouco
-    ultimoAlertaInstagram = agora;
 
     try {
         if (!sockAtual || !sockAtual.user) {
@@ -743,6 +767,7 @@ async function alertarFalhaInstagram(legenda) {
             `🚗 Último carro afetado:\n${legenda.replace(/\n+/g, ' ').slice(0, 90)}…`;
 
         await enviarAlerta(texto);
+        ultimoAlertaInstagram = agora; // só marca cooldown se o alerta foi enviado com sucesso
         registrarSucesso('Instagram/Alerta', 'Falha de confirmação avisada no WhatsApp');
     } catch (err) {
         registrarErro('Instagram/Alerta', `Não conseguiu avisar: ${err.message}`);
@@ -760,10 +785,16 @@ function verificarInstagramPendente() {
         if (d.postId || d.alertado) continue;
         const idade = agora - new Date(d.hora || 0).getTime();
         if (idade <= CONFIRMACAO_TIMEOUT_MS) continue;   // ainda dentro do prazo, espera
-        d.alertado = true;                               // marca pra nao repetir o aviso
-        mudou = true;
         console.warn(`⚠️ Instagram não confirmou stanzaId=${stanzaId} após ${Math.floor(idade/60000)}min`);
-        if (idade <= JANELA_ALERTA_MAX_MS) alertarFalhaInstagram(d.caption || '(sem legenda)');
+        if (idade <= JANELA_ALERTA_MAX_MS) {
+            const captura = d;
+            alertarFalhaInstagram(captura.caption || '(sem legenda)')
+                .then(() => { captura.alertado = true; salvarInstagramPosts(); })
+                .catch(() => {}); // próxima rodada tentará novamente
+        } else {
+            d.alertado = true; // muito antigo para alertar, apenas sinaliza como processado
+            mudou = true;
+        }
     }
     if (mudou) salvarInstagramPosts();
 }
@@ -1669,7 +1700,7 @@ http.createServer(async (req, res) => {
         // Grace period: 503 somente após 3 min desconectado; evita restart do Render durante reconexão transitória
         const desconectadoMs = stats.ultimaDesconexao && stats.status !== 'conectado'
             ? Date.now() - new Date(stats.ultimaDesconexao).getTime() : 0;
-        const httpStatus = stats.status === 'conectado' || desconectadoMs < 3 * 60 * 1000 ? 200 : 503;
+        const httpStatus = stats.status === 'conectado' || stats.status === 'aguardando_qr' || desconectadoMs < 3 * 60 * 1000 ? 200 : 503;
         res.writeHead(httpStatus, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
             status: stats.status,
@@ -2192,13 +2223,18 @@ async function iniciarBot() {
             if (_sigtermCalled) {
                 console.log('📴 Conexão encerrada graciosamente (shutdown)');
                 botRodando = false;
-                sockAtual = null;
+                if (sockAtual === sock) sockAtual = null;
+                return;
+            }
+            // Socket de geração antiga fechou após nova já ter sido criada — ignora
+            if (minhaGeracao !== geracaoBot) {
+                console.log(`🔕 connection.close ignorado: geração ${minhaGeracao} vs atual ${geracaoBot}`);
                 return;
             }
             stats.status = 'desconectado';
             stats.ultimaDesconexao = new Date().toISOString();
             botRodando = false;
-            sockAtual = null;
+            if (sockAtual === sock) sockAtual = null;
             const codigoSaida = lastDisconnect?.error?.output?.statusCode;
             const reiniciar = codigoSaida !== DisconnectReason.loggedOut;
             console.log(`Conexão encerrada (código ${codigoSaida}, erro: ${lastDisconnect?.error?.message || 'sem mensagem'}). Reiniciando: ${reiniciar}`);
@@ -2319,20 +2355,34 @@ async function iniciarBot() {
     }
     buscarGruposAgora = buscarGrupos; // exposta para o endpoint /forcar-busca-grupos
 
+    // Tenta enviar ao GRUPO 8 com até 3 tentativas + backoff.
+    // Se tudo falhar, alerta o Douglas para encaminhar manualmente.
+    async function enviarComRetry(payload, previewTexto) {
+        let ultimoErro;
+        for (let t = 1; t <= 3; t++) {
+            try {
+                return await sock.sendMessage(grupoDestinoId, payload);
+            } catch (e) {
+                ultimoErro = e;
+                if (t < 3) {
+                    registrarErro('Envio/Retry', `tentativa ${t}: ${e.message}`);
+                    await new Promise(r => setTimeout(r, 4000 * t));
+                }
+            }
+        }
+        registrarErro('Envio/Falha', `GRUPO 8 nao recebeu (3x): ${previewTexto.slice(0, 60)}`);
+        enviarAlerta(
+            `⚠️ *Carro NÃO foi pro GRUPO 8*\n\nBot tentou 3 vezes e falhou. Encaminhe manualmente:\n\n${previewTexto.slice(0, 120)}`
+        ).catch(e => registrarErro('AlertaEnvio', e.message));
+        throw ultimoErro;
+    }
+
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
         if (type !== 'notify') return;
 
         for (const msg of messages) {
             const _msgId = msg.key?.id;
             if (_msgId && msgIdsProcessados.has(_msgId)) { console.log(`⚠️ Msg duplicada ignorada: ${_msgId}`); continue; }
-            if (_msgId) {
-                msgIdsProcessados.add(_msgId);
-                if (msgIdsProcessados.size > 500) {
-                    const recentes = [...msgIdsProcessados].slice(-400);
-                    msgIdsProcessados.clear();
-                    for (const id of recentes) msgIdsProcessados.add(id);
-                }
-            }
             try {
                 // Comando "SIM N" do Douglas: aprova o impulsionamento do carro N.
                 // Vem ANTES do filtro fromMe de proposito: quando o bot roda no PROPRIO
@@ -2380,12 +2430,19 @@ async function iniciarBot() {
                 const isReservado = /\breservado\b/.test(textoLower) && !/(não|nao)\s+(?:\S+\s+){0,3}\breservado\b/.test(textoLower);
 
                 // ── VENDIDO / RESERVADO ──────────────────────────────────────
-                if (isVendido || isReservado) {
+                // Só processa como VENDIDO/RESERVADO se a mensagem citar um anúncio (stanzaId)
+                // OU for texto curto (< 40 chars) — evita falso positivo em anúncios que contêm
+                // "vendido" na descrição do carro (ex: "histórico: nunca vendido antes").
+                const _stanzaIdVendido =
+                    msg.message?.extendedTextMessage?.contextInfo?.stanzaId ||
+                    msg.message?.imageMessage?.contextInfo?.stanzaId ||
+                    msg.message?.videoMessage?.contextInfo?.stanzaId;
+                if ((isVendido || isReservado) && !_stanzaIdVendido && texto.trim().length >= 40) {
+                    console.log(`⚠️ VENDIDO/RESERVADO ignorado: texto longo (${texto.length} chars) sem citação`);
+                }
+                if ((isVendido || isReservado) && (_stanzaIdVendido || texto.trim().length < 40)) {
                     const status = isVendido ? '🚫 *VENDIDO*' : '⏳ *RESERVADO*';
-                    const stanzaIdCitado =
-                        msg.message?.extendedTextMessage?.contextInfo?.stanzaId ||
-                        msg.message?.imageMessage?.contextInfo?.stanzaId ||
-                        msg.message?.videoMessage?.contextInfo?.stanzaId;
+                    const stanzaIdCitado = _stanzaIdVendido;
                     const descricao = texto.replace(/vendido|reservado/gi, '').trim();
                     const legendaStatus = descricao ? `${status}\n${descricao}` : status;
 
@@ -2449,40 +2506,63 @@ async function iniciarBot() {
                 const textoAjustado = ajustarPrecos(texto);
                 const temMidia = msg.message?.imageMessage || msg.message?.videoMessage || msg.message?.documentMessage;
 
+                let enviada;
                 if (temMidia) {
-                    const buffer    = await downloadComTimeout(msg, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage });
                     const tipoMidia = msg.message.imageMessage ? 'image' : msg.message.videoMessage ? 'video' : 'document';
-                    const mimeDefault = tipoMidia === 'document' ? 'application/octet-stream' : 'image/jpeg';
-                    const mimetype  = msg.message[tipoMidia + 'Message']?.mimetype || mimeDefault;
-                    const payloadEnvio = { [tipoMidia]: buffer, mimetype, caption: textoAjustado };
-                    if (tipoMidia === 'document') payloadEnvio.fileName = msg.message.documentMessage?.fileName || 'documento';
-                    const enviada = await sock.sendMessage(grupoDestinoId, payloadEnvio);
-                    registrarPostGrupo8(msg.key.id, enviada, textoAjustado);
-                    stats.mensagensReencaminhadas++;
-                    stats.diaReencaminhadas++;
-
-                    // Posta no Instagram SOMENTE se NÃO for redução de preço
-                    if (tipoMidia === 'image' || tipoMidia === 'video') {
-                        if (isAnuncioAbaixouPreco(textoAjustado)) {
-                            console.log('💲 Redução de preço detectada — NÃO postando no Instagram');
-                            stats.anunciosAbaixouPreco++;
-                            stats.diaAnunciosAbaixouPreco++;
-                        } else {
-                            const stanzaId = msg.key.id;
-                            const legendaIG = formatarLegendaInstagram(textoAjustado);
-                            if (tipoMidia === 'image') {
-                                const bufferIG = await prepararImagemInstagram(buffer);
-                                enviarMidiaParaMake(bufferIG, legendaIG, stanzaId, 'image');
+                    let buffer;
+                    try {
+                        buffer = await downloadComTimeout(msg, 'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage });
+                    } catch (downloadErr) {
+                        // Download falhou: envia texto puro como fallback para não perder o carro
+                        registrarErro('Download/Fallback', `Mídia não baixou — enviando texto puro: ${downloadErr.message}`);
+                        if (textoAjustado.trim()) enviada = await enviarComRetry({ text: textoAjustado }, textoAjustado);
+                    }
+                    if (buffer) {
+                        const mimeDefault = tipoMidia === 'document' ? 'application/octet-stream' : 'image/jpeg';
+                        const mimetype    = msg.message[tipoMidia + 'Message']?.mimetype || mimeDefault;
+                        const payloadEnvio = { [tipoMidia]: buffer, mimetype, caption: textoAjustado };
+                        if (tipoMidia === 'document') payloadEnvio.fileName = msg.message.documentMessage?.fileName || 'documento';
+                        enviada = await enviarComRetry(payloadEnvio, textoAjustado || tipoMidia);
+                    }
+                    if (enviada) {
+                        registrarPostGrupo8(msg.key.id, enviada, textoAjustado);
+                        stats.mensagensReencaminhadas++;
+                        stats.diaReencaminhadas++;
+                        // Posta no Instagram SOMENTE se NÃO for redução de preço e mídia baixou
+                        if (buffer && (tipoMidia === 'image' || tipoMidia === 'video')) {
+                            if (isAnuncioAbaixouPreco(textoAjustado)) {
+                                console.log('💲 Redução de preço detectada — NÃO postando no Instagram');
+                                stats.anunciosAbaixouPreco++;
+                                stats.diaAnunciosAbaixouPreco++;
                             } else {
-                                enviarMidiaParaMake(buffer, legendaIG, stanzaId, 'video');
+                                const stanzaId = msg.key.id;
+                                const legendaIG = formatarLegendaInstagram(textoAjustado);
+                                if (tipoMidia === 'image') {
+                                    const bufferIG = await prepararImagemInstagram(buffer);
+                                    enviarMidiaParaMake(bufferIG, legendaIG, stanzaId, 'image');
+                                } else {
+                                    enviarMidiaParaMake(buffer, legendaIG, stanzaId, 'video');
+                                }
                             }
                         }
                     }
                 } else if (textoAjustado.trim()) {
-                    const enviada = await sock.sendMessage(grupoDestinoId, { text: textoAjustado });
-                    registrarPostGrupo8(msg.key.id, enviada, textoAjustado);
-                    stats.mensagensReencaminhadas++;
-                    stats.diaReencaminhadas++;
+                    enviada = await enviarComRetry({ text: textoAjustado }, textoAjustado);
+                    if (enviada) {
+                        registrarPostGrupo8(msg.key.id, enviada, textoAjustado);
+                        stats.mensagensReencaminhadas++;
+                        stats.diaReencaminhadas++;
+                    }
+                }
+
+                // Só marca como processado após envio bem-sucedido (evita perder carro em caso de falha)
+                if (enviada && _msgId) {
+                    msgIdsProcessados.add(_msgId);
+                    if (msgIdsProcessados.size > 500) {
+                        const recentes = [...msgIdsProcessados].slice(-400);
+                        msgIdsProcessados.clear();
+                        for (const id of recentes) msgIdsProcessados.add(id);
+                    }
                 }
 
                 console.log(`📨 Reencaminhado: "${texto.slice(0, 60)}"`);
