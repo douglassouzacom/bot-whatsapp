@@ -1956,7 +1956,7 @@ const _envInt = (v, def) => { const n = parseInt(v, 10); return Number.isNaN(n) 
 const GRUPO_ORIGEM_NOME   = process.env.GRUPO_ORIGEM_NOME  || 'Ronei repasse';
 const GRUPO_DESTINO_NOME  = process.env.GRUPO_DESTINO_NOME || 'MINAS BRASIL REPASSE GRUPO 8';
 const GRUPO_AVISO_NOME    = process.env.GRUPO_AVISO_NOME   || 'MINAS BRASIL REPASSE GRUPO 8';
-const ACRESCIMO           = _envInt(process.env.ACRESCIMO, 2000);
+const ACRESCIMO           = _envInt(process.env.ACRESCIMO, 1000);
 const HORA_AVISO          = _envInt(process.env.HORA_AVISO, 9);   // hora BRT do aviso matinal (padrão: 9h30 BRT; configure HORA_AVISO=6 no Render para 06:30 BRT)
 const MINUTO_AVISO        = _envInt(process.env.MINUTO_AVISO, 30);
 const HORAS_SEM_MSG_ALERTA = _envInt(process.env.HORAS_SEM_MSG_ALERTA, 3); // alerta se bot conectado mas sem msg por X horas no horário comercial
