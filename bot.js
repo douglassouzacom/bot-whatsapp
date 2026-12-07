@@ -253,7 +253,6 @@ async function alertarDiscoCritico(qtd) {
     if (!sockAtual || !sockAtual.user) return; // sem socket (ex.: boot) — só limpa, não avisa
     const agora = Date.now();
     if (agora - ultimoAlertaDisco < 6 * 60 * 60 * 1000) return; // no máx. 1 aviso a cada 6h
-    ultimoAlertaDisco = agora;
     try {
         await enviarAlerta(
             `🚨 *ALERTA — disco do bot enchendo*\n\n` +
@@ -261,6 +260,7 @@ async function alertarDiscoCritico(qtd) {
             `(teto ~65.000). Se bater no teto, o bot para de postar (grupo e Instagram).\n\n` +
             `Confira em /disco e /sessao-info. Limpeza manual, se precisar:\n` +
             `/sessao-info?limpar=sessao&confirmar=sim`);
+        ultimoAlertaDisco = agora;
         registrarSucesso('Disco/Alerta', `Aviso de disco enviado (${qtd} arquivos)`);
     } catch (err) {
         registrarErro('Disco/Alerta', err.message);
@@ -603,10 +603,10 @@ async function enviarMidiaParaMake(buffer, legenda, stanzaId, tipo = 'image', te
             setTimeout(() => {
                 const d = instagramPosts.get(stanzaId);
                 if (d && !d.postId && !d.alertado) {
-                    d.alertado = true;
-                    salvarInstagramPosts();
                     console.warn(`⚠️ Instagram NAO confirmou msg ${stanzaId} em ${CONFIRMACAO_TIMEOUT_MS / 60000}min — alertando`);
-                    alertarFalhaInstagram(legenda);
+                    alertarFalhaInstagram(legenda)
+                        .then(() => { d.alertado = true; salvarInstagramPosts(); })
+                        .catch(() => {}); // verificarInstagramPendente fará nova tentativa
                 }
             }, CONFIRMACAO_TIMEOUT_MS);
         }
@@ -726,7 +726,6 @@ let ultimoAlertaGrupo = 0;
 async function alertarGrupoFaltando(faltando) {
     const agora = Date.now();
     if (agora - ultimoAlertaGrupo < ALERTA_COOLDOWN_MS) return; // ja alertou ha pouco
-    ultimoAlertaGrupo = agora;
 
     try {
         if (!sockAtual || !sockAtual.user) {
@@ -741,6 +740,7 @@ async function alertarGrupoFaltando(faltando) {
             `Confira o nome exato do grupo (variáveis GRUPO_ORIGEM_NOME / GRUPO_DESTINO_NOME / ` +
             `GRUPO_AVISO_NOME) e se o número do bot ainda está no grupo.`;
         await enviarAlerta(texto);
+        ultimoAlertaGrupo = agora;
         registrarSucesso('Grupos/Alerta', 'Falta de grupo avisada no WhatsApp');
     } catch (err) {
         registrarErro('Grupos/Alerta', `Não conseguiu avisar: ${err.message}`);
