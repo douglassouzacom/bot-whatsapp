@@ -94,11 +94,18 @@ const horaBR = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao
 // =============================================
 function lerJson(arquivo, padrao) {
     try { if (fs.existsSync(arquivo)) return JSON.parse(fs.readFileSync(arquivo, 'utf8')); }
-    catch (e) { console.error(`Erro ao ler ${path.basename(arquivo)}:`, e.message); }
+    catch (e) {
+        console.error(`Erro ao ler ${path.basename(arquivo)}:`, e.message);
+        try { fs.renameSync(arquivo, arquivo + '.corrupt'); } catch {}
+    }
     return padrao;
 }
 function gravarJson(arquivo, dado) {
-    try { fs.writeFileSync(arquivo, JSON.stringify(dado, null, 2)); }
+    try {
+        const tmp = arquivo + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(dado, null, 2));
+        fs.renameSync(tmp, arquivo);
+    }
     catch (e) { console.error(`Erro ao salvar ${path.basename(arquivo)}:`, e.message); }
 }
 
@@ -640,7 +647,7 @@ process.on('SIGTERM', () => {
     salvarMsgs(); salvarIG(); salvarG8();
     setTimeout(() => process.exit(0), 2000);
 });
-process.on('uncaughtException', e => logErro('Processo', e.stack || e.message));
+process.on('uncaughtException', e => { salvarMsgs(); logErro('Processo', e.stack || e.message); });
 process.on('unhandledRejection', e => logErro('Processo', e instanceof Error ? e.stack || e.message : String(e)));
 
 iniciarBot();
