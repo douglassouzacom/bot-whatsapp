@@ -354,6 +354,25 @@ async function baixarMidia(msgObj, sock) {
     ]);
 }
 
+// Envia ao grupo destino com até 3 tentativas + backoff crescente.
+// Lança exceção se tudo falhar — o caller NÃO marca a mensagem como processada,
+// deixando o carro disponível para retentativa na próxima reconexão.
+async function enviarAoGrupo8(sock, destino, payload, preview) {
+    let ultimo;
+    for (let t = 1; t <= 3; t++) {
+        try { return await sock.sendMessage(destino, payload); }
+        catch (e) {
+            ultimo = e;
+            if (t < 3) {
+                logErro('Envio/Retry', `tentativa ${t}/3: ${e.message}`);
+                await new Promise(r => setTimeout(r, 4000 * t));
+            }
+        }
+    }
+    logErro('Envio/Falha', `⚠️ CARRO NÃO ENVIADO AO GRUPO 8 (3x): "${String(preview).slice(0, 80)}"`);
+    throw ultimo;
+}
+
 async function iniciarBot() {
     // Nunca abre uma 2ª conexão com o mesmo WhatsApp (dá conflito e derruba as duas)
     if (conectando || stats.status === 'conectado' || encerrando) return;
@@ -517,9 +536,9 @@ async function processarMensagem(sock, msg) {
         buffer = await baixarMidia(msg, sock);
         const payload = { [tipoMidia]: buffer, mimetype: m[tipoMidia + 'Message']?.mimetype || 'image/jpeg', caption: textoAjustado };
         if (tipoMidia === 'document') payload.fileName = m.documentMessage?.fileName || 'documento';
-        enviada = await sock.sendMessage(destino, payload);
+        enviada = await enviarAoGrupo8(sock, destino, payload, textoAjustado || tipoMidia);
     } else if (textoAjustado.trim()) {
-        enviada = await sock.sendMessage(destino, { text: textoAjustado });
+        enviada = await enviarAoGrupo8(sock, destino, { text: textoAjustado }, textoAjustado);
     } else {
         return;
     }
