@@ -156,27 +156,19 @@ setInterval(faxinaSessao, 6 * 60 * 60 * 1000);
 // =============================================
 //  PREÇO: soma o ACRESCIMO nos valores do anúncio
 // =============================================
-// Linhas de quilometragem NÃO são mexidas (ex: "KM: 85.000", "Rodou 120.000").
-const LINHA_KM = /\bkm\b|quil[oô]metr|rodad|rodou/i;
-function somar(valorStr) {
-    const n = parseFloat(valorStr.replace(/\./g, '').replace(',', '.'));
-    return Number.isNaN(n) ? null : (n + ACRESCIMO).toLocaleString('pt-BR', { maximumFractionDigits: 0 });
-}
+// Só mexe em valores de carro (a partir de R$ 10.000). Não mexe em quilometragem
+// ("KM: 85.000", "120.000 km", "Rodou 120.000") nem em valores pequenos (IPVA, cautelar).
+const VALOR_MINIMO = 10000;
+const ANTES_KM  = /(km|quil[oô]metragem|rodou|rodad[oa]s?)\s*[:\-]?\s*$/i;
+const DEPOIS_KM = /^\s*(mil\s*)?km\b/i;
 function ajustarPrecos(texto) {
-    return texto.split('\n').map(linha => {
-        if (LINHA_KM.test(linha) && !/R\$/.test(linha)) return linha;
-        // 50.000 / R$ 50.000
-        let l = linha.replace(/(R\$\s?)?(\d{1,3}(?:[.,]\d{3})+)/gi, (m, pre, v) => {
-            const novo = somar(v);
-            return novo ? (pre || '') + novo : m;
-        });
-        // R$ 50000 (sem ponto)
-        l = l.replace(/R\$\s*(\d{5,7})\b/gi, (m, v) => {
-            const novo = somar(v);
-            return novo ? 'R$ ' + novo : m;
-        });
-        return l;
-    }).join('\n');
+    return texto.replace(/(R\$\s?)?(\d{1,3}(?:\.\d{3})+|\d{1,3}(?:,\d{3})+|\d{5,7})(,\d{2})?(?![\d.,]*\d)/gi, (m, pre, v, cent, pos, str) => {
+        if (!pre && /^\d+$/.test(v)) return m;                            // número solto sem R$ e sem ponto: não mexe
+        if (!pre && (ANTES_KM.test(str.slice(0, pos)) || DEPOIS_KM.test(str.slice(pos + m.length)))) return m;
+        const n = Number(v.replace(/[.,]/g, ''));
+        if (!n || n < VALOR_MINIMO) return m;
+        return (pre || '') + (n + ACRESCIMO).toLocaleString('pt-BR') + (cent || '');
+    });
 }
 
 // =============================================
@@ -353,9 +345,11 @@ async function baixarMidia(msgObj, sock) {
 }
 
 async function iniciarBot() {
-    if (conectando) return;
+    // Nunca abre uma 2ª conexão com o mesmo WhatsApp (dá conflito e derruba as duas)
+    if (conectando || stats.status === 'conectado' || encerrando) return;
     conectando = true;
     const minhaGeracao = ++geracao;
+    if (sockAtual) { try { sockAtual.end(undefined); } catch {} sockAtual = null; }
 
     let sock;
     try {
