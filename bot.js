@@ -2512,6 +2512,8 @@ process.on('SIGTERM', () => {
     try { fs.writeFileSync(ARQUIVO_REINICIO, JSON.stringify({ ts: Date.now(), motivo: 'deploy' })); } catch {}
     salvarInstagramPosts();
     salvarPostsGrupo8();
+    salvarFilaRetry();
+    salvarHistoricoAds();
     setTimeout(() => process.exit(0), 2000);
 });
 
@@ -2521,6 +2523,8 @@ process.on('uncaughtException', err => {
     // Garante que botRodando nao fique preso como true apos erro durante inicializacao
     if (stats.status !== 'conectado') botRodando = false;
     try { fs.writeFileSync(MSGS_PROCESSADAS_FILE, JSON.stringify({ ts: Date.now(), ids: [...msgIdsProcessados] })); } catch {}
+    salvarFilaRetry();
+    salvarHistoricoAds();
 });
 process.on('unhandledRejection', reason => {
     const tipo = reason instanceof Error ? reason.name : typeof reason;
@@ -2528,6 +2532,8 @@ process.on('unhandledRejection', reason => {
     registrarErro('Processo', `unhandledRejection [${tipo}]: ${msg}`);
     if (stats.status !== 'conectado') botRodando = false;
     try { fs.writeFileSync(MSGS_PROCESSADAS_FILE, JSON.stringify({ ts: Date.now(), ids: [...msgIdsProcessados] })); } catch {}
+    salvarFilaRetry();
+    salvarHistoricoAds();
 });
 
 iniciarBot().catch(err => {
