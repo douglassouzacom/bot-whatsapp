@@ -174,7 +174,7 @@ function ajustarPrecos(texto) {
         if (!pre && (ANTES_KM.test(str.slice(0, pos)) || DEPOIS_KM.test(str.slice(pos + m.length)))) return m;
         // Valor da Fipe não se mexe: pula se a palavra mais próxima antes do número (na mesma linha) for "Fipe"
         const antes = str.slice(str.lastIndexOf('\n', pos) + 1, pos).toLowerCase();
-        if (antes.lastIndexOf('fipe') > Math.max(antes.lastIndexOf('valor'), antes.lastIndexOf('preço'), antes.lastIndexOf('preco'), antes.lastIndexOf('|'))) return m;
+        if (antes.lastIndexOf('fipe') > Math.max(antes.lastIndexOf('valor'), antes.lastIndexOf('preço'), antes.lastIndexOf('preco'), antes.lastIndexOf('venda'), antes.lastIndexOf('saída'), antes.lastIndexOf('saida'), antes.lastIndexOf('|'))) return m;
         const n = Number(v.replace(/[.,]/g, ''));
         if (!n || n < VALOR_MINIMO) return m;
         return (pre || '') + (n + ACRESCIMO).toLocaleString('pt-BR') + (cent || '');
