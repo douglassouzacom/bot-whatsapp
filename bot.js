@@ -94,11 +94,18 @@ const horaBR = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao
 // =============================================
 function lerJson(arquivo, padrao) {
     try { if (fs.existsSync(arquivo)) return JSON.parse(fs.readFileSync(arquivo, 'utf8')); }
-    catch (e) { console.error(`Erro ao ler ${path.basename(arquivo)}:`, e.message); }
+    catch (e) {
+        console.error(`Erro ao ler ${path.basename(arquivo)}:`, e.message);
+        try { fs.renameSync(arquivo, arquivo + '.corrupt'); } catch {}
+    }
     return padrao;
 }
 function gravarJson(arquivo, dado) {
-    try { fs.writeFileSync(arquivo, JSON.stringify(dado, null, 2)); }
+    try {
+        const tmp = arquivo + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(dado, null, 2));
+        fs.renameSync(tmp, arquivo);
+    }
     catch (e) { console.error(`Erro ao salvar ${path.basename(arquivo)}:`, e.message); }
 }
 
@@ -427,8 +434,17 @@ async function iniciarBot() {
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
         if (type !== 'notify') return;
         for (const msg of messages) {
+            const id = msg.key?.id;
+            if (!id || msgsProcessadas.has(id)) continue;
             try {
                 await processarMensagem(sock, msg);
+                // Só marca como processado após envio bem-sucedido (evita perder carro em falha)
+                msgsProcessadas.add(id);
+                if (msgsProcessadas.size > 500) {
+                    const r = [...msgsProcessadas].slice(-400);
+                    msgsProcessadas.clear();
+                    r.forEach(x => msgsProcessadas.add(x));
+                }
             } catch (e) {
                 logErro('Mensagem', e.message);
             }
@@ -438,19 +454,12 @@ async function iniciarBot() {
 
 async function processarMensagem(sock, msg) {
     const id = msg.key?.id;
-    if (!id || msgsProcessadas.has(id)) return;
+    if (!id) return;
     if (msg.key.fromMe) return;
     if (!grupos.origemId || msg.key.remoteJid !== grupos.origemId) return;
 
     const tipo = msg.message ? Object.keys(msg.message).find(k => k !== 'messageContextInfo') : null;
     if (!tipo || ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage'].includes(tipo)) return;
-
-    msgsProcessadas.add(id);
-    if (msgsProcessadas.size > 500) {
-        const recentes = [...msgsProcessadas].slice(-400);
-        msgsProcessadas.clear();
-        recentes.forEach(x => msgsProcessadas.add(x));
-    }
 
     if (!grupos.destinoId) { logErro('Mensagem', 'Grupo destino ainda não encontrado — mensagem ignorada'); return; }
     const destino = grupos.destinoId;
@@ -466,10 +475,13 @@ async function processarMensagem(sock, msg) {
     const isVendido   = /\bvendido\b/.test(lower)   && !/(não|nao)\s+(?:\S+\s+){0,3}vendido\b/.test(lower);
     const isReservado = /\breservado\b/.test(lower) && !/(não|nao)\s+(?:\S+\s+){0,3}reservado\b/.test(lower);
 
-    if (isVendido || isReservado) {
+    const ctx = m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo || m.videoMessage?.contextInfo;
+    const citado = ctx?.stanzaId;
+
+    // Guard: só processa como VENDIDO/RESERVADO se houver citação OU texto curto.
+    // Evita falso positivo em anúncios com "vendido" na descrição ("Nunca vendido antes", "jamais reservado").
+    if ((isVendido || isReservado) && (citado || texto.trim().length < 40)) {
         const status = isVendido ? '🚫 *VENDIDO*' : '⏳ *RESERVADO*';
-        const ctx = m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo || m.videoMessage?.contextInfo;
-        const citado = ctx?.stanzaId;
         const resto = texto.replace(/vendido|reservado/gi, '').trim();
         const legenda = resto ? `${status}\n${resto}` : status;
 
@@ -635,7 +647,7 @@ process.on('SIGTERM', () => {
     salvarMsgs(); salvarIG(); salvarG8();
     setTimeout(() => process.exit(0), 2000);
 });
-process.on('uncaughtException', e => logErro('Processo', e.stack || e.message));
+process.on('uncaughtException', e => { salvarMsgs(); logErro('Processo', e.stack || e.message); });
 process.on('unhandledRejection', e => logErro('Processo', e instanceof Error ? e.stack || e.message : String(e)));
 
 iniciarBot();
