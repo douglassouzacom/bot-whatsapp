@@ -427,8 +427,17 @@ async function iniciarBot() {
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
         if (type !== 'notify') return;
         for (const msg of messages) {
+            const id = msg.key?.id;
+            if (!id || msgsProcessadas.has(id)) continue;
             try {
                 await processarMensagem(sock, msg);
+                // Só marca como processado após envio bem-sucedido (evita perder carro em falha)
+                msgsProcessadas.add(id);
+                if (msgsProcessadas.size > 500) {
+                    const r = [...msgsProcessadas].slice(-400);
+                    msgsProcessadas.clear();
+                    r.forEach(x => msgsProcessadas.add(x));
+                }
             } catch (e) {
                 logErro('Mensagem', e.message);
             }
@@ -438,19 +447,12 @@ async function iniciarBot() {
 
 async function processarMensagem(sock, msg) {
     const id = msg.key?.id;
-    if (!id || msgsProcessadas.has(id)) return;
+    if (!id) return;
     if (msg.key.fromMe) return;
     if (!grupos.origemId || msg.key.remoteJid !== grupos.origemId) return;
 
     const tipo = msg.message ? Object.keys(msg.message).find(k => k !== 'messageContextInfo') : null;
     if (!tipo || ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage'].includes(tipo)) return;
-
-    msgsProcessadas.add(id);
-    if (msgsProcessadas.size > 500) {
-        const recentes = [...msgsProcessadas].slice(-400);
-        msgsProcessadas.clear();
-        recentes.forEach(x => msgsProcessadas.add(x));
-    }
 
     if (!grupos.destinoId) { logErro('Mensagem', 'Grupo destino ainda não encontrado — mensagem ignorada'); return; }
     const destino = grupos.destinoId;
