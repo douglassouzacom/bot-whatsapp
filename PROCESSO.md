@@ -4,6 +4,8 @@
 > Última atualização: 06/07/2026.
 > ⚠️ Este repositório é **público** — nunca escreva senhas, tokens ou URLs de webhook aqui. Tudo que é secreto fica nas **variáveis de ambiente** do Render (ver seção 10).
 
+
+> **07/12/2026 — versão enxuta.** O bot agora faz só o básico: reencaminha do grupo do Ronei pro GRUPO 8 (+ACRESCIMO), posta no Instagram via Make.com, marca VENDIDO/RESERVADO e manda o aviso diário das regras. Saíram: alertas no WhatsApp, impulsionador de anúncios (ads-meta.js) e as rotas de teste/admin do painel. Rotas que restam: `/` (painel), `/qr`, `/health`, `/img/...` e `/webhook-instagram-id`. Partes deste documento que falam das funções removidas estão desatualizadas.
 ---
 
 ## 1. Resumo em uma frase
