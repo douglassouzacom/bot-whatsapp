@@ -29,7 +29,7 @@ const _envInt = (v, def) => { const n = parseInt(v, 10); return Number.isNaN(n) 
 const GRUPO_ORIGEM_NOME  = process.env.GRUPO_ORIGEM_NOME  || 'Ronei repasse';
 const GRUPO_DESTINO_NOME = process.env.GRUPO_DESTINO_NOME || 'MINAS BRASIL REPASSE GRUPO 8';
 const GRUPO_AVISO_NOME   = process.env.GRUPO_AVISO_NOME   || GRUPO_DESTINO_NOME;
-const ACRESCIMO          = _envInt(process.env.ACRESCIMO, 1000);
+const ACRESCIMO          = 2000;   // fixo no código: soma R$ 2.000 no valor de venda
 const HORA_AVISO         = _envInt(process.env.HORA_AVISO, 9);
 const MINUTO_AVISO       = _envInt(process.env.MINUTO_AVISO, 30);
 const MAKE_WEBHOOK         = process.env.MAKE_WEBHOOK;
@@ -156,7 +156,7 @@ setInterval(faxinaSessao, 6 * 60 * 60 * 1000);
 // =============================================
 //  PREÇO: soma o ACRESCIMO nos valores do anúncio
 // =============================================
-// Só mexe em valores de carro (a partir de R$ 10.000). Não mexe em quilometragem
+// Só mexe no valor de venda (a partir de R$ 10.000). Não mexe na Fipe, na quilometragem
 // ("KM: 85.000", "120.000 km", "Rodou 120.000") nem em valores pequenos (IPVA, cautelar).
 const VALOR_MINIMO = 10000;
 const ANTES_KM  = /(km|quil[oô]metragem|rodou|rodad[oa]s?)\s*[:\-]?\s*$/i;
@@ -165,6 +165,9 @@ function ajustarPrecos(texto) {
     return texto.replace(/(R\$\s?)?(\d{1,3}(?:\.\d{3})+|\d{1,3}(?:,\d{3})+|\d{5,7})(,\d{2})?(?![\d.,]*\d)/gi, (m, pre, v, cent, pos, str) => {
         if (!pre && /^\d+$/.test(v)) return m;                            // número solto sem R$ e sem ponto: não mexe
         if (!pre && (ANTES_KM.test(str.slice(0, pos)) || DEPOIS_KM.test(str.slice(pos + m.length)))) return m;
+        // Valor da Fipe não se mexe: pula se a palavra mais próxima antes do número (na mesma linha) for "Fipe"
+        const antes = str.slice(str.lastIndexOf('\n', pos) + 1, pos).toLowerCase();
+        if (antes.lastIndexOf('fipe') > Math.max(antes.lastIndexOf('valor'), antes.lastIndexOf('preço'), antes.lastIndexOf('preco'), antes.lastIndexOf('|'))) return m;
         const n = Number(v.replace(/[.,]/g, ''));
         if (!n || n < VALOR_MINIMO) return m;
         return (pre || '') + (n + ACRESCIMO).toLocaleString('pt-BR') + (cent || '');
