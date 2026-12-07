@@ -468,10 +468,13 @@ async function processarMensagem(sock, msg) {
     const isVendido   = /\bvendido\b/.test(lower)   && !/(não|nao)\s+(?:\S+\s+){0,3}vendido\b/.test(lower);
     const isReservado = /\breservado\b/.test(lower) && !/(não|nao)\s+(?:\S+\s+){0,3}reservado\b/.test(lower);
 
-    if (isVendido || isReservado) {
+    const ctx = m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo || m.videoMessage?.contextInfo;
+    const citado = ctx?.stanzaId;
+
+    // Guard: só processa como VENDIDO/RESERVADO se houver citação OU texto curto.
+    // Evita falso positivo em anúncios com "vendido" na descrição ("Nunca vendido antes", "jamais reservado").
+    if ((isVendido || isReservado) && (citado || texto.trim().length < 40)) {
         const status = isVendido ? '🚫 *VENDIDO*' : '⏳ *RESERVADO*';
-        const ctx = m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo || m.videoMessage?.contextInfo;
-        const citado = ctx?.stanzaId;
         const resto = texto.replace(/vendido|reservado/gi, '').trim();
         const legenda = resto ? `${status}\n${resto}` : status;
 
