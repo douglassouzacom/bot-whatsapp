@@ -69,6 +69,9 @@ const stats = {
     status: 'iniciando',
     reconexoes: 0,
     recebidas: 0,
+    vistasOrigem: 0,      // tudo que chegou do grupo do Ronei (inclusive o que não deu pra ler)
+    ilegiveis: 0,
+    ultimaVistaOrigem: null,
     reencaminhadas: 0,
     instagramOk: 0,
     instagramFalha: 0,
@@ -143,19 +146,19 @@ setInterval(() => {
     }
 }, 24 * 60 * 60 * 1000);
 
-// A pasta sessao/ do Baileys acumula milhares de arquivos descartáveis e pode
-// encher o disco do Render. Mantém só os 500 mais recentes de cada tipo
-// descartável (nunca mexe em creds.json / session-* / sender-key-*).
+// A pasta sessao/ do Baileys cresce com o tempo. NUNCA apagar pre-key-* nem
+// lid-mapping-*: são as chaves pra ler as mensagens (apagar fazia o bot ficar
+// "surdo" pro grupo do Ronei). Só o cache device-list-* é descartável, e só é
+// limpo se a pasta passar de 30.000 arquivos (o disco aguenta ~65.000).
 function faxinaSessao() {
     let nomes;
     try { nomes = fs.readdirSync(SESSAO_DIR); } catch { return; }
-    for (const prefixo of ['lid-mapping-', 'pre-key-', 'device-list-']) {
-        nomes.filter(n => n.startsWith(prefixo))
-            .map(n => { let mt = 0; try { mt = fs.statSync(path.join(SESSAO_DIR, n)).mtimeMs; } catch {} return { n, mt }; })
-            .sort((a, b) => b.mt - a.mt)
-            .slice(500)
-            .forEach(({ n }) => { try { fs.unlinkSync(path.join(SESSAO_DIR, n)); } catch {} });
-    }
+    if (nomes.length < 30000) return;
+    nomes.filter(n => n.startsWith('device-list-'))
+        .map(n => { let mt = 0; try { mt = fs.statSync(path.join(SESSAO_DIR, n)).mtimeMs; } catch {} return { n, mt }; })
+        .sort((a, b) => b.mt - a.mt)
+        .slice(500)
+        .forEach(({ n }) => { try { fs.unlinkSync(path.join(SESSAO_DIR, n)); } catch {} });
 }
 faxinaSessao();
 setInterval(faxinaSessao, 6 * 60 * 60 * 1000);
@@ -451,10 +454,15 @@ async function iniciarBot() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
-        if (type !== 'notify') return;
+        if (type !== 'notify') {
+            const doRonei = messages.filter(x => x.key?.remoteJid === grupos.origemId && !x.key?.fromMe);
+            if (doRonei.length) console.log(`ℹ️ ${doRonei.length} msg(s) do Ronei chegaram como "${type}" — processando`);
+            if (type !== 'append' || !doRonei.length) return;
+            messages = doRonei.filter(x => Number(x.messageTimestamp || 0) * 1000 > Date.now() - 6 * 60 * 60 * 1000);   // só das últimas 6h
+        }
         for (const msg of messages) {
             const id = msg.key?.id;
-            if (!id || msgsProcessadas.has(id)) continue;
+            if (!id || msgsProcessadas.has(id) || postsGrupo8.has(id)) continue;   // já foi pro Grupo 8
             try {
                 await processarMensagem(sock, msg);
                 // Só marca como processado após envio bem-sucedido (evita perder carro em falha)
@@ -471,13 +479,33 @@ async function iniciarBot() {
     });
 }
 
+// Tira o "embrulho" de mensagens temporárias / visualização única / documento com legenda
+function abrirMensagem(m) {
+    for (let i = 0; i < 4 && m; i++) {
+        const dentro = m.ephemeralMessage || m.viewOnceMessage || m.viewOnceMessageV2 || m.viewOnceMessageV2Extension
+                    || m.documentWithCaptionMessage || m.editedMessage;
+        if (!dentro?.message) break;
+        m = dentro.message;
+    }
+    return m;
+}
+
 async function processarMensagem(sock, msg) {
     const id = msg.key?.id;
     if (!id) return;
     if (msg.key.fromMe) return;
     if (!grupos.origemId || msg.key.remoteJid !== grupos.origemId) return;
 
-    const tipo = msg.message ? Object.keys(msg.message).find(k => k !== 'messageContextInfo') : null;
+    stats.vistasOrigem++;
+    stats.ultimaVistaOrigem = horaBR();
+    if (!msg.message) {
+        // Chegou mas não deu pra ler (falha de criptografia do WhatsApp)
+        stats.ilegiveis++;
+        logErro('Mensagem', `Mensagem do grupo do Ronei chegou mas não pôde ser lida (stub ${msg.messageStubType ?? '?'}: ${(msg.messageStubParameters || []).join(' ').slice(0, 80)})`);
+        return;
+    }
+    msg.message = abrirMensagem(msg.message);
+    const tipo = Object.keys(msg.message).find(k => k !== 'messageContextInfo');
     if (!tipo || ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage'].includes(tipo)) return;
 
     if (!grupos.destinoId) { logErro('Mensagem', 'Grupo destino ainda não encontrado — mensagem ignorada'); return; }
@@ -585,9 +613,9 @@ function painel() {
 ul{background:#16213e;border-radius:8px;padding:10px 10px 10px 26px}li{font-size:13px;margin:3px 0;color:#ccc}h2{font-size:15px;color:#aaa}a{color:#00d4ff}</style></head><body>
 <h1>🤖 Minas Brasil Repasse</h1>
 <p><span class="s" style="background:${cor}">${stats.status.toUpperCase()}</span> · no ar há ${Math.floor(s / 3600)}h${Math.floor(s % 3600 / 60)}m · reconexões: ${stats.reconexoes}${stats.status === 'aguardando_qr' ? ' · <a href="/qr">escanear QR</a>' : ''}</p>
-<div class="grid">${card(stats.recebidas, '📨 Recebidas')}${card(stats.reencaminhadas, '📤 Enviadas no Grupo 8')}${card(stats.instagramOk, '📸 Instagram')}${card(stats.instagramFalha, '❌ Falhas Instagram')}</div>
+<div class="grid">${card(stats.vistasOrigem, '👀 Chegaram do Ronei')}${card(stats.ilegiveis, '🔒 Não deu pra ler')}${card(stats.recebidas, '📨 Recebidas')}${card(stats.reencaminhadas, '📤 Enviadas no Grupo 8')}${card(stats.instagramOk, '📸 Instagram')}${card(stats.instagramFalha, '❌ Falhas Instagram')}</div>
 <h2>Grupos</h2><ul><li>📥 Origem: ${g(stats.grupos.origem)}</li><li>📤 Destino: ${g(stats.grupos.destino)}</li><li>📢 Aviso: ${g(stats.grupos.aviso)}</li></ul>
-<h2>Última atividade</h2><ul><li>💬 ${esc(stats.ultimaMensagem || 'nenhuma mensagem ainda')}</li><li>📸 ${esc(stats.ultimoInstagram || 'nenhum post ainda')}</li><li>📢 Aviso: ${esc(stats.ultimoAviso || 'ainda não enviado desde que ligou')}</li></ul>
+<h2>Última atividade</h2><ul><li>👀 Última coisa do grupo do Ronei: ${esc(stats.ultimaVistaOrigem || 'nada ainda')}</li><li>💬 ${esc(stats.ultimaMensagem || 'nenhuma mensagem ainda')}</li><li>📸 ${esc(stats.ultimoInstagram || 'nenhum post ainda')}</li><li>📢 Aviso: ${esc(stats.ultimoAviso || 'ainda não enviado desde que ligou')}</li></ul>
 <h2>Erros</h2><ul>${erros}</ul></body></html>`;
 }
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -630,7 +658,7 @@ http.createServer(async (req, res) => {
         if (rota === '/health') {
             const fora = stats.status !== 'conectado' && stats.ultimaDesconexao ? Date.now() - new Date(stats.ultimaDesconexao) : 0;
             res.writeHead(fora < 3 * 60 * 1000 ? 200 : 503, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ status: stats.status, recebidas: stats.recebidas, reencaminhadas: stats.reencaminhadas, instagramOk: stats.instagramOk, instagramFalha: stats.instagramFalha, grupos: stats.grupos }));
+            return res.end(JSON.stringify({ status: stats.status, vistasOrigem: stats.vistasOrigem, ilegiveis: stats.ilegiveis, recebidas: stats.recebidas, reencaminhadas: stats.reencaminhadas, instagramOk: stats.instagramOk, instagramFalha: stats.instagramFalha, grupos: stats.grupos }));
         }
 
         if (rota === '/qr') {
