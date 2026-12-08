@@ -8,7 +8,8 @@
 // =============================================================================
 require('dotenv').config();
 
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, downloadMediaMessage,
+        normalizeMessageContent, getContentType } = require('@whiskeysockets/baileys');
 const QRCode = require('qrcode');
 const pino   = require('pino');
 const http   = require('http');
@@ -71,6 +72,8 @@ const stats = {
     recebidas: 0,
     vistasOrigem: 0,      // tudo que chegou do grupo do Ronei (inclusive o que não deu pra ler)
     ilegiveis: 0,
+    ignoradas: 0,         // chegaram, foram lidas, mas não eram anúncio (reação, enquete, etc.)
+    ultimoIgnorado: null,
     ultimaVistaOrigem: null,
     reencaminhadas: 0,
     instagramOk: 0,
@@ -126,14 +129,23 @@ const salvarG8 = () => gravarJson(ARQ_G8, Object.fromEntries(postsGrupo8));
 const ARQ_GRUPOS = path.join(DATA_DIR, 'grupos.json');
 let grupos = lerJson(ARQ_GRUPOS, {});   // { origemId, destinoId, avisoId }
 
-// IDs de mensagens já processadas (o WhatsApp às vezes reentrega na reconexão)
+// IDs de mensagens já processadas → quando (o WhatsApp reentrega na reconexão).
+// Guarda 48h no disco, pra sobreviver a reinício/deploy sem repetir carro.
 const ARQ_MSGS = path.join(DATA_DIR, 'msgs_processadas.json');
-const msgsProcessadas = new Set();
+const JANELA_DEDUP_MS = 48 * 60 * 60 * 1000;
+const msgsProcessadas = new Map();
 (() => {
     const d = lerJson(ARQ_MSGS, null);
-    if (d && Date.now() - d.ts < 2 * 60 * 60 * 1000) (d.ids || []).forEach(id => id && msgsProcessadas.add(id));
+    if (!d) return;
+    if (Array.isArray(d.ids)) d.ids.forEach(id => id && msgsProcessadas.set(id, d.ts || Date.now()));   // formato antigo
+    else Object.entries(d.vistos || {}).forEach(([id, ts]) => msgsProcessadas.set(id, ts));
 })();
-const salvarMsgs = () => gravarJson(ARQ_MSGS, { ts: Date.now(), ids: [...msgsProcessadas] });
+function marcarProcessada(id) {
+    msgsProcessadas.set(id, Date.now());
+    const limite = Date.now() - JANELA_DEDUP_MS;
+    for (const [k, ts] of msgsProcessadas) { if (ts < limite || msgsProcessadas.size > 5000) msgsProcessadas.delete(k); else break; }
+}
+const salvarMsgs = () => gravarJson(ARQ_MSGS, { vistos: Object.fromEntries(msgsProcessadas) });
 setInterval(salvarMsgs, 60 * 1000);
 
 // Limpeza diária: tira registros com mais de 7 dias
@@ -454,24 +466,24 @@ async function iniciarBot() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+        // 'notify' = mensagem ao vivo. 'append' = mensagem que ficou na fila do WhatsApp
+        // enquanto o bot estava reconectando/reiniciando (o Baileys entrega com offline=true).
+        // As do grupo do Ronei com até 24h também são processadas — senão o carro some.
         if (type !== 'notify') {
-            const doRonei = messages.filter(x => x.key?.remoteJid === grupos.origemId && !x.key?.fromMe);
-            if (doRonei.length) console.log(`ℹ️ ${doRonei.length} msg(s) do Ronei chegaram como "${type}" — processando`);
-            if (type !== 'append' || !doRonei.length) return;
-            messages = doRonei.filter(x => Number(x.messageTimestamp || 0) * 1000 > Date.now() - 6 * 60 * 60 * 1000);   // só das últimas 6h
+            if (type !== 'append') return;
+            messages = messages.filter(x => x.key?.remoteJid === grupos.origemId && !x.key?.fromMe
+                && Number(x.messageTimestamp || 0) * 1000 > Date.now() - 24 * 60 * 60 * 1000);
+            if (!messages.length) return;
+            console.log(`ℹ️ ${messages.length} msg(s) do Ronei entregues depois da reconexão — processando`);
         }
         for (const msg of messages) {
             const id = msg.key?.id;
-            if (!id || msgsProcessadas.has(id) || postsGrupo8.has(id)) continue;   // já foi pro Grupo 8
+            if (!id || msgsProcessadas.has(id) || postsGrupo8.has(id)) continue;   // já tratada / já foi pro Grupo 8
             try {
-                await processarMensagem(sock, msg);
-                // Só marca como processado após envio bem-sucedido (evita perder carro em falha)
-                msgsProcessadas.add(id);
-                if (msgsProcessadas.size > 500) {
-                    const r = [...msgsProcessadas].slice(-400);
-                    msgsProcessadas.clear();
-                    r.forEach(x => msgsProcessadas.add(x));
-                }
+                const tratada = await processarMensagem(sock, msg);
+                // Só marca quando terminou de verdade. Mensagem ilegível NÃO é marcada:
+                // o WhatsApp reenvia com o MESMO id quando consegue decifrar.
+                if (tratada) marcarProcessada(id);
             } catch (e) {
                 logErro('Mensagem', e.message);
             }
@@ -479,36 +491,37 @@ async function iniciarBot() {
     });
 }
 
-// Tira o "embrulho" de mensagens temporárias / visualização única / documento com legenda
-function abrirMensagem(m) {
-    for (let i = 0; i < 4 && m; i++) {
-        const dentro = m.ephemeralMessage || m.viewOnceMessage || m.viewOnceMessageV2 || m.viewOnceMessageV2Extension
-                    || m.documentWithCaptionMessage || m.editedMessage;
-        if (!dentro?.message) break;
-        m = dentro.message;
-    }
-    return m;
-}
+// Tipos que chegam do grupo mas não são anúncio
+const TIPOS_IGNORADOS = new Set(['protocolMessage', 'reactionMessage', 'pollUpdateMessage', 'pollCreationMessage',
+    'pollCreationMessageV3', 'stickerMessage', 'audioMessage', 'ptvMessage', 'keepInChatMessage', 'pinInChatMessage']);
 
+// Retorna true quando a mensagem foi tratada (enviada, ou ignorada de propósito).
 async function processarMensagem(sock, msg) {
-    const id = msg.key?.id;
-    if (!id) return;
-    if (msg.key.fromMe) return;
-    if (!grupos.origemId || msg.key.remoteJid !== grupos.origemId) return;
+    const id = msg.key.id;
+    if (msg.key.fromMe) return true;
+    if (!grupos.origemId || msg.key.remoteJid !== grupos.origemId) return true;
 
     stats.vistasOrigem++;
     stats.ultimaVistaOrigem = horaBR();
     if (!msg.message) {
-        // Chegou mas não deu pra ler (falha de criptografia do WhatsApp)
+        // Chegou mas não deu pra decifrar. O Baileys já pede o reenvio; quando vier, processa.
         stats.ilegiveis++;
-        logErro('Mensagem', `Mensagem do grupo do Ronei chegou mas não pôde ser lida (stub ${msg.messageStubType ?? '?'}: ${(msg.messageStubParameters || []).join(' ').slice(0, 80)})`);
-        return;
+        logErro('Mensagem', `Mensagem do Ronei chegou ilegível — aguardando o WhatsApp reenviar (${(msg.messageStubParameters || []).join(' ').slice(0, 80)})`);
+        return false;
     }
-    msg.message = abrirMensagem(msg.message);
-    const tipo = Object.keys(msg.message).find(k => k !== 'messageContextInfo');
-    if (!tipo || ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage'].includes(tipo)) return;
 
-    if (!grupos.destinoId) { logErro('Mensagem', 'Grupo destino ainda não encontrado — mensagem ignorada'); return; }
+    // Usa as funções do próprio Baileys: tira embrulho (temporária, visualização única...)
+    // e acha o tipo IGNORANDO a chave de criptografia do grupo (senderKeyDistributionMessage),
+    // que vem grudada no 1º anúncio depois que alguém entra/sai do grupo.
+    msg.message = normalizeMessageContent(msg.message);
+    const tipo = getContentType(msg.message);
+    if (!tipo || TIPOS_IGNORADOS.has(tipo)) {
+        stats.ignoradas++;
+        stats.ultimoIgnorado = `${horaBR()} — ${tipo || 'só chave de criptografia'}`;
+        return true;
+    }
+
+    if (!grupos.destinoId) { logErro('Mensagem', 'Grupo destino ainda não encontrado — anúncio NÃO enviado'); return false; }
     const destino = grupos.destinoId;
     const m = msg.message;
     const texto = m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption
@@ -551,7 +564,7 @@ async function processarMensagem(sock, msg) {
         stats.reencaminhadas++;
         if (isVendido && citado) marcarVendidoInstagram(citado);
         console.log(`🏷️  ${status} reencaminhado`);
-        return;
+        return true;
     }
 
     // ── ANÚNCIO NORMAL ──────────────────────────────────────────────────
@@ -568,7 +581,7 @@ async function processarMensagem(sock, msg) {
     } else if (textoAjustado.trim()) {
         enviada = await enviarAoGrupo8(sock, destino, { text: textoAjustado }, textoAjustado);
     } else {
-        return;
+        return true;
     }
     stats.reencaminhadas++;
     if (enviada?.key) {
@@ -582,16 +595,17 @@ async function processarMensagem(sock, msg) {
     if ((tipoMidia === 'image' || tipoMidia === 'video') && textoAjustado.trim()) {
         if (PALAVRAS_ABAIXOU.some(p => lower.includes(p))) {
             console.log('💲 Redução de preço — fica só no grupo');
-            return;
+            return true;
         }
         const legendaIG = legendaInstagram(textoAjustado);
         if (jaPostadoRecente(legendaIG)) {
             console.log('🔁 Anúncio repetido — já está no Instagram');
-            return;
+            return true;
         }
         const midiaIG = tipoMidia === 'image' ? await prepararImagem(buffer) : buffer;
         postarInstagram(midiaIG, legendaIG, id, tipoMidia);
     }
+    return true;
 }
 
 // =============================================
@@ -613,9 +627,9 @@ function painel() {
 ul{background:#16213e;border-radius:8px;padding:10px 10px 10px 26px}li{font-size:13px;margin:3px 0;color:#ccc}h2{font-size:15px;color:#aaa}a{color:#00d4ff}</style></head><body>
 <h1>🤖 Minas Brasil Repasse</h1>
 <p><span class="s" style="background:${cor}">${stats.status.toUpperCase()}</span> · no ar há ${Math.floor(s / 3600)}h${Math.floor(s % 3600 / 60)}m · reconexões: ${stats.reconexoes}${stats.status === 'aguardando_qr' ? ' · <a href="/qr">escanear QR</a>' : ''}</p>
-<div class="grid">${card(stats.vistasOrigem, '👀 Chegaram do Ronei')}${card(stats.ilegiveis, '🔒 Não deu pra ler')}${card(stats.recebidas, '📨 Recebidas')}${card(stats.reencaminhadas, '📤 Enviadas no Grupo 8')}${card(stats.instagramOk, '📸 Instagram')}${card(stats.instagramFalha, '❌ Falhas Instagram')}</div>
+<div class="grid">${card(stats.vistasOrigem, '👀 Chegaram do Ronei')}${card(stats.ilegiveis, '🔒 Não deu pra ler')}${card(stats.ignoradas, '➖ Ignoradas (reação etc.)')}${card(stats.recebidas, '📨 Recebidas')}${card(stats.reencaminhadas, '📤 Enviadas no Grupo 8')}${card(stats.instagramOk, '📸 Instagram')}${card(stats.instagramFalha, '❌ Falhas Instagram')}</div>
 <h2>Grupos</h2><ul><li>📥 Origem: ${g(stats.grupos.origem)}</li><li>📤 Destino: ${g(stats.grupos.destino)}</li><li>📢 Aviso: ${g(stats.grupos.aviso)}</li></ul>
-<h2>Última atividade</h2><ul><li>👀 Última coisa do grupo do Ronei: ${esc(stats.ultimaVistaOrigem || 'nada ainda')}</li><li>💬 ${esc(stats.ultimaMensagem || 'nenhuma mensagem ainda')}</li><li>📸 ${esc(stats.ultimoInstagram || 'nenhum post ainda')}</li><li>📢 Aviso: ${esc(stats.ultimoAviso || 'ainda não enviado desde que ligou')}</li></ul>
+<h2>Última atividade</h2><ul><li>👀 Última coisa do grupo do Ronei: ${esc(stats.ultimaVistaOrigem || 'nada ainda')}</li><li>💬 ${esc(stats.ultimaMensagem || 'nenhuma mensagem ainda')}</li><li>➖ Última ignorada: ${esc(stats.ultimoIgnorado || 'nenhuma')}</li><li>📸 ${esc(stats.ultimoInstagram || 'nenhum post ainda')}</li><li>📢 Aviso: ${esc(stats.ultimoAviso || 'ainda não enviado desde que ligou')}</li></ul>
 <h2>Erros</h2><ul>${erros}</ul></body></html>`;
 }
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
